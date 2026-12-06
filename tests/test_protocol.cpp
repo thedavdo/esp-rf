@@ -38,6 +38,18 @@ static V rx_fan(uint8_t cmd, uint8_t ctr) {
   return v;
 }
 
+// Weak frames from the live log of 2026-12-06 18:50 that the bit-by-bit
+// decoder could not read: pulses are cut short or missing. All are power presses.
+static const std::vector<V> LOGGED = {
+{6055,-1702,1151,-5379,826,-1652,850,-576,851,-600,851,-575,851,-601,300,-1626,326,-600,826,-625,826,-601,850,-1652,826,-1651,851,-1651,826,-1651,826,-2002,500,-1677,825,-1652,851,-1651,826,-1676,826,-1651,851,-1652,325,-2177,826,-1651,851,-1626,826,-2302,225,-601,825,-601,851,-600,851,-575,826,-2077,776,-625,826,-600,826,-6000},
+{2227,-2127,4529,-5380,825,-1677,851,-575,776,-2102,825,-601,826,-600,851,-575,851,-626,225,-1201,300,-2177,851,-1626,851,-4154,825,-1652,851,-1651,600,-1902,801,-1651,876,-1626,851,-4129,876,-1601,876,-4128,851,-1627,875,-576,851,-575,826,-625,851,-551,900,-551,876,-550,876,-550,876,-576,225,-6000},
+{-5355,900,-1602,876,-600,851,-550,901,-551,900,-526,901,-550,901,-550,826,-651,850,-551,901,-1601,876,-1626,826,-1677,875,-1627,876,-1601,901,-1651,851,-1626,876,-1627,875,-4129,876,-1626,876,-1626,776,-1726,876,-1602,900,-1602,901,-600,200,-1201,876,-551,900,-551,876,-550,901,-550,876,-576,225,-1201,876,-6000},
+{5154,-1326,2477,-5956,275,-1651,876,-576,875,-551,876,-575,626,-1276,400,-601,850,-576,876,-575,876,-551,875,-4129,876,-1626,876,-4153,851,-1652,850,-1652,625,-1902,826,-1651,876,-1626,851,-2152,350,-1652,851,-1651,851,-4153,851,-601,850,-576,876,-575,851,-2052,825,-576,876,-575,851,-576,875,-6000},
+{-5430,875,-1627,826,-2051,851,-601,850,-576,851,-575,851,-600,351,-2552,826,-1651,876,-1626,826,-1702,825,-1652,851,-1651,851,-4153,851,-1627,875,-1652,225,-2252,876,-1626,851,-1651,726,-2177,425,-1677,850,-1627,876,-600,451,-1551,250,-601,850,-576,876,-575,851,-575,851,-2653,200,-6000},
+{850,-2202,276,-600,876,-550,876,-576,875,-551,876,-2302,575,-601,851,-575,876,-1601,876,-4129,875,-1627,876,-4128,876,-1626,876,-1627,850,-1652,850,-1627,876,-1651,826,-4153,876,-1627,850,-1677,375,-1126,776,-575,876,-551,875,-576,851,-600,826,-2077,800,-601,851,-6000},
+{3503,-1976,3478,-5355,876,-1626,876,-576,850,-601,375,-2502,826,-601,850,-576,851,-600,851,-600,451,-2027,850,-1652,851,-1651,500,-2553,250,-1701,851,-1652,825,-4179,851,-1626,851,-4279,725,-1652,850,-1652,600,-4404,851,-601,800,-651,400,-5355,801,-625,826,-625,676,-6000},
+};
+
 int main() {
   uint8_t c = 0, k = 0;
   bool ok;
@@ -138,6 +150,54 @@ int main() {
   V d4 = rx_tree(TREE_POWER);
   d4[1 + 2 * 30 + 1] = -1690;
   chk("flipped bit in the check byte is rejected", !tree_decode(d4, c));
+
+  // ---- tree: weak frames with pulses cut short or missing ----
+  int read = 0;
+  for (const V &r : LOGGED) {
+    c = 0;
+    if (tree_decode(r, c) && c == TREE_POWER) read++;
+  }
+  chk("all 7 weak frames from the live log decode as power", read == 7);
+
+  // Damage clean frames of every command the way the log shows: a pulse
+  // vanishes, or loses its start or its end. A damaged frame may fail to
+  // decode, but must never decode as a different command.
+  srand(11);
+  int wrong = 0, got = 0, total = 0;
+  for (int cmd = 0x11; cmd <= 0xFF; cmd += 0x11) {
+    for (int it = 0; it < 2000; it++) {
+      V clean = rx_tree((uint8_t) cmd), r{clean[0]};
+      for (size_t i = 1; i + 1 < clean.size(); i += 2) {
+        int32_t mark = clean[i], gap = clean[i + 1];
+        const int roll = rand() % 100;
+        int32_t lost_front = 0, lost_back = 0;
+        if (roll < 8) lost_front = mark;                      // vanished
+        else if (roll < 16) lost_front = 250 + rand() % 400;  // start cut off
+        else if (roll < 24) lost_back = 250 + rand() % 400;   // end cut off
+        mark -= lost_front + lost_back;
+        if (mark < 200) {  // the receiver filters these out
+          lost_back += mark;
+          mark = 0;
+        }
+        r.back() -= lost_front;
+        if (mark > 0) {
+          r.push_back(mark);
+          r.push_back(gap - lost_back);
+        } else {
+          r.back() += gap - lost_back;
+        }
+      }
+      total++;
+      c = 0;
+      if (tree_decode(r, c)) {
+        if (c == cmd) got++;
+        else wrong++;
+      }
+    }
+  }
+  printf("  (damaged frames read: %d of %d)\n", got, total);
+  chk("damaged frames never decode as another command", wrong == 0);
+  chk("most damaged frames still decode", got * 10 >= total * 7);
 
   // ---- the two remotes must never be mistaken for each other ----
   int cross = 0;

@@ -195,7 +195,7 @@ inline std::vector<int32_t> tree_frame(uint8_t cmd) {
 // --- tree receive ---
 // The tree remote is weak, so its frames often arrive damaged: short noise
 // pulses split the gaps, and parts of a frame drop out. Decoding therefore
-// (1) removes noise pulses, then (2) accepts a frame at three confidence
+// (1) removes noise pulses, then (2) accepts a frame at four confidence
 // levels, strongest first.
 
 // Remove noise: a real tree pulse is about 800-900 us, so anything shorter
@@ -235,6 +235,159 @@ inline bool tree_cmd_known(uint8_t cmd) {
   return cmd != 0 && (cmd >> 4) == (cmd & 0x0F);
 }
 
+// --- tree receive, level 4: fit against the expected frame ---
+// Live logs show how weak frames are damaged: pulses lose their start or end,
+// or vanish, while everything that does arrive stays at the right time. So
+// instead of reading bits one by one, lay out where every pulse of a frame
+// "80 7F cmd ~cmd" would be for each command the remote can send, and accept
+// the one command whose layout explains all the pulses received.
+
+static const int32_t TREE_T_MARK = 850;   // pulse length as received
+static const int32_t TREE_T_ZERO = 1440;  // pulse start to pulse start, bit 0
+static const int32_t TREE_T_ONE = 2500;   // pulse start to pulse start, bit 1
+static const int32_t TREE_T_TOL = 250;    // how far a pulse may be off its slot
+static const int32_t TREE_T_FULL = 760;   // a pulse this long arrived whole
+static const int32_t TREE_T_LONG = 1100;  // longer than this is not a tree pulse
+static const int32_t TREE_T_QUIET = 4000; // silence required around a frame
+static const int TREE_SLOTS = 33;         // 32 bits + stop pulse
+static const int TREE_MIN_HITS = 20;      // slots that must contain a pulse
+static const int TREE_MIN_CMD_HITS = 10;  // ... of which in cmd/~cmd/stop (17)
+static const int TREE_MIN_HEAD_HITS = 9;  // "80 7F" slots (17) needed to try a position
+static const int TREE_MIN_WHOLE = 8;      // whole pulses needed to try at all
+static const size_t TREE_MAX_PULSES = 64;
+
+struct TreePulse {
+  int32_t start;
+  int32_t end;
+};
+
+// Start time of each pulse slot, relative to the first, for a given command.
+inline void tree_slots(uint8_t cmd, int32_t *rel) {
+  const uint8_t f[4] = {0x80, 0x7F, cmd, (uint8_t) ~cmd};
+  int32_t t = 0;
+  for (int k = 0; k < TREE_SLOTS; k++) {
+    rel[k] = t;
+    if (k < 32) t += ((f[k / 8] >> (7 - (k % 8))) & 1) ? TREE_T_ONE : TREE_T_ZERO;
+  }
+}
+
+// Check slots first..last against the pulses, assuming slot `anchor` starts
+// at `anchor_start`. Returns the number of slots that contain a pulse
+// (cmd_hits: those from slot 16 on). With `strict`, returns -1 if any pulse
+// in or near the frame lies outside every slot.
+inline int tree_fit(const std::vector<TreePulse> &p, const int32_t *rel, int first, int last, int anchor,
+                    int32_t anchor_start, bool strict, int *cmd_hits) {
+  const size_t n = p.size();
+  bool claimed[TREE_MAX_PULSES] = {false};
+  const int32_t base = anchor_start - rel[anchor];
+  int hits = 0;
+  int tail = 0;
+  int32_t e_first = base + rel[first];
+  int32_t e_last = base + rel[last];
+  // Walk away from the anchor in both directions. Each whole pulse found
+  // re-aligns the layout, so small clock differences cannot add up.
+  for (int dir = 1; dir >= -1; dir -= 2) {
+    int32_t off = 0;
+    for (int k = (dir > 0 ? anchor : anchor - 1); k >= first && k <= last; k += dir) {
+      const int32_t e = base + rel[k] + off;
+      bool hit = false;
+      int32_t shift = 0;
+      // Pulses are in time order: skip to the first one inside the slot.
+      size_t lo = 0, hi = n;
+      while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (p[mid].start < e - TREE_T_TOL) lo = mid + 1;
+        else hi = mid;
+      }
+      for (size_t q = lo; q < n && p[q].start <= e + TREE_T_MARK + TREE_T_TOL; q++) {
+        if (p[q].end > e + TREE_T_MARK + TREE_T_TOL) continue;
+        claimed[q] = true;
+        hit = true;
+        if (p[q].end - p[q].start >= TREE_T_FULL) shift = p[q].start - e;
+      }
+      off += shift;
+      if (hit) {
+        hits++;
+        if (k >= 16) tail++;
+      }
+      if (k == first) e_first = e;
+      if (k == last) e_last = e;
+    }
+  }
+  if (cmd_hits != nullptr) *cmd_hits = tail;
+  if (strict) {
+    for (size_t q = 0; q < n; q++) {
+      if (claimed[q]) continue;
+      if (p[q].end > e_first - TREE_T_QUIET && p[q].start < e_last + TREE_T_MARK + TREE_T_QUIET) return -1;
+    }
+  }
+  return hits;
+}
+
+inline bool tree_match(const std::vector<int32_t> &raw, uint8_t &cmd) {
+  // Pulses with their position in time. Only the last 64 are looked at.
+  std::vector<TreePulse> p;
+  int32_t t = 0;
+  for (int32_t v : raw) {
+    if (v > 0) p.push_back({t, t + v});
+    t += v > 0 ? v : -v;
+  }
+  if (p.size() > TREE_MAX_PULSES) p.erase(p.begin(), p.end() - TREE_MAX_PULSES);
+  const size_t n = p.size();
+  if (n < (size_t) TREE_MIN_HITS) return false;
+  auto whole = [&](size_t i) {
+    const int32_t len = p[i].end - p[i].start;
+    return len >= TREE_T_FULL && len <= TREE_T_LONG;
+  };
+  int n_whole = 0;
+  for (size_t i = 0; i < n; i++)
+    if (whole(i)) n_whole++;
+  if (n_whole < TREE_MIN_WHOLE) return false;
+
+  int32_t rel[TREE_SLOTS];
+  int32_t tried[40];
+  size_t n_tried = 0;
+  int found = -1;
+
+  // Try a layout position; returns false if two commands fit (ambiguous).
+  auto try_all = [&](int anchor, int32_t anchor_start) -> bool {
+    for (int c = 0x11; c <= 0xFF; c += 0x11) {
+      tree_slots((uint8_t) c, rel);
+      int cmd_hits = 0;
+      const int hits = tree_fit(p, rel, 0, TREE_SLOTS - 1, anchor, anchor_start, true, &cmd_hits);
+      if (hits < TREE_MIN_HITS || cmd_hits < TREE_MIN_CMD_HITS) continue;
+      if (found >= 0 && found != c) return false;
+      found = c;
+    }
+    return true;
+  };
+
+  for (size_t i = 0; i < n; i++) {
+    if (!whole(i)) continue;
+    // This whole pulse as one of the 17 pulses of "80 7F" (same layout for
+    // every command) ...
+    tree_slots(0xFF, rel);
+    for (int j = 0; j <= 16; j++) {
+      const int32_t base = p[i].start - rel[j];
+      bool seen = false;
+      for (size_t s = 0; s < n_tried; s++)
+        if (base - tried[s] > -60 && base - tried[s] < 60) seen = true;
+      if (seen) continue;
+      if (tree_fit(p, rel, 0, 16, j, p[i].start, false, nullptr) < TREE_MIN_HEAD_HITS) continue;
+      if (n_tried < 40) tried[n_tried++] = base;
+      if (!try_all(j, p[i].start)) return false;
+      tree_slots(0xFF, rel);
+    }
+    // ... or as the stop pulse, which is followed by silence.
+    if (i + 1 == n || p[i + 1].start - p[i].end >= TREE_T_QUIET) {
+      if (!try_all(TREE_SLOTS - 1, p[i].start)) return false;
+    }
+  }
+  if (found < 0) return false;
+  cmd = (uint8_t) found;
+  return true;
+}
+
 // Decode received pulse timings. Returns true and fills cmd when a tree
 // remote frame is found.
 inline bool tree_decode(const std::vector<int32_t> &raw, uint8_t &cmd) {
@@ -259,9 +412,11 @@ inline bool tree_decode(const std::vector<int32_t> &raw, uint8_t &cmd) {
   for (size_t i = 32; i < n; i++) {
     if (!tree_mark_ok(t[i])) continue;
     if (i + 1 < n && -t[i + 1] < 4000) continue;
-    // Level 2: last three bytes: 0x7F cmd ~cmd.
+    // Level 2: last three bytes: 0x7F cmd ~cmd. The command must be one the
+    // remote can send: a frame that lost its stop pulse and one early pulse
+    // lines up one bit off and would otherwise pass as a made-up command.
     if (i >= 48 && tree_bytes(t, i - 48, 3, f) && f[0] == 0x7F &&
-        (uint8_t) (f[1] ^ f[2]) == 0xFF) {
+        (uint8_t) (f[1] ^ f[2]) == 0xFF && tree_cmd_known(f[1])) {
       cmd = f[1];
       return true;
     }
@@ -272,7 +427,9 @@ inline bool tree_decode(const std::vector<int32_t> &raw, uint8_t &cmd) {
       return true;
     }
   }
-  return false;
+
+  // Level 4: pulses are missing or cut short, but the rest fits one command.
+  return tree_match(raw, cmd);
 }
 
 }  // namespace dav_rf
