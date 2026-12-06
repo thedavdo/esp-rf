@@ -47,7 +47,9 @@ cc1101:
   frequency: 433.92MHz
   modulation_type: ASK/OOK
   symbol_rate: 5000
-  filter_bandwidth: 325kHz
+  # Narrowed from 325kHz for better sensitivity to the weak tree remote.
+  # If either remote gets less reliable, go back to 325kHz.
+  filter_bandwidth: 200kHz
 
 remote_transmitter:
   pin: GPIO32            # CC1101 GDO0
@@ -89,6 +91,11 @@ button:
   - platform: dav_rf
     name: "Fan Light Resync"
     command: light_resync
+  # Press when the Tree switch shows the opposite of the real tree. It only
+  # flips the switch; nothing is transmitted.
+  - platform: dav_rf
+    name: "Tree State Is Wrong"
+    command: tree_flip
   - platform: dav_rf
     name: "Fan Snooze"
     command: snooze

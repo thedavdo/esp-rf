@@ -18,14 +18,21 @@ void DavRfTreeSwitch::setup() {
     if (cmd == TREE_POWER)
       this->publish_state(!this->state);
   });
+  // The entity and the real tree disagree: flip the entity, send nothing.
+  this->hub_->set_tree_flip_callback([this]() { this->publish_state(!this->state); });
 }
 
 void DavRfTreeSwitch::dump_config() { LOG_SWITCH("", "DAV RF Tree", this); }
 
 void DavRfTreeSwitch::write_state(bool state) {
   // One power command toggles the tree, so send only on a real change.
-  if (state != this->state)
-    this->hub_->send_tree(TREE_POWER);
+  // If the hub drops the command (boot quiet period, full queue) the tree
+  // has not changed, so the entity must not change either.
+  if (state != this->state && !this->hub_->send_tree(TREE_POWER)) {
+    ESP_LOGW(TAG, "Tree command was not sent; keeping state %s", ONOFF(this->state));
+    this->publish_state(this->state);
+    return;
+  }
   this->publish_state(state);
 }
 

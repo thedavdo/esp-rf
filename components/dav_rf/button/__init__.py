@@ -1,4 +1,4 @@
-"""One-shot fan commands: snooze, timers, and the light resync."""
+"""One-shot commands: fan snooze and timers, light resync, tree state flip."""
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import button
@@ -18,6 +18,7 @@ COMMANDS = {
     "timer_3h": ButtonCommand.TIMER_3H,
     "timer_6h": ButtonCommand.TIMER_6H,
     "light_resync": ButtonCommand.LIGHT_RESYNC,
+    "tree_flip": ButtonCommand.TREE_FLIP,
 }
 
 CONFIG_SCHEMA = (

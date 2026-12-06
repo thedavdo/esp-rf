@@ -212,7 +212,9 @@ inline std::vector<int32_t> tree_clean(const std::vector<int32_t> &raw) {
   return out;
 }
 
-inline bool tree_mark_ok(int32_t v) { return v >= 500 && v <= 1400; }
+// The lower bound equals the noise threshold in tree_clean(), so a weak pulse
+// is either merged away as noise or accepted, never kept and then rejected.
+inline bool tree_mark_ok(int32_t v) { return v >= 450 && v <= 1400; }
 
 // Read `count` bytes of pulse+gap pairs starting at t[first].
 inline bool tree_bytes(const std::vector<int32_t> &t, size_t first, int count,

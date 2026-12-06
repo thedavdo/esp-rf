@@ -77,6 +77,17 @@ int main() {
   fake_millis += 2000; rx_tree(TREE_POWER); chk("remote power -> on", tree.state);
   fake_millis += 2000; rx_tree(TREE_POWER); chk("remote power again -> off", !tree.state);
   tx.sent.clear(); tree.turn_off(); run(500); chk("tree off when already off: nothing sent", tx.sent.empty());
+  // two quick presses (0.4 s of silence between them) are two toggles
+  fake_millis += 2000; rx_tree(TREE_POWER); fake_millis += 400; rx_tree(TREE_POWER); chk("quick double press -> two toggles", !tree.state);
+  // a press with repeats 2-3 lost is still one toggle
+  { auto f = tree_frame(TREE_POWER); std::vector<int32_t> r(f.begin() + 9, f.begin() + 9 + 66); r.push_back(-6000); fake_millis += 2000;
+    hub.on_receive(remote_base::RemoteReceiveData(r)); fake_millis += 264; hub.on_receive(remote_base::RemoteReceiveData(r)); fake_millis += 88; hub.on_receive(remote_base::RemoteReceiveData(r));
+    chk("press with two repeats lost -> one toggle", tree.state); }
+  // flip button: entity changes, nothing sent
+  DavRfButton b_flip; b_flip.set_hub(&hub); b_flip.set_command(ButtonCommand::TREE_FLIP);
+  fake_millis += 2000; tx.sent.clear(); b_flip.press(); run(500); chk("tree flip button: state flips, nothing sent", !tree.state && tx.sent.empty());
+  // a command dropped during the boot quiet period must not change the entity
+  { uint32_t saved = fake_millis; fake_millis = 1000; tree.turn_on(); chk("tree command dropped at boot: state unchanged", !tree.state); fake_millis = saved; run(500); chk("...and nothing sent later", tx.sent.empty()); }
   // light state survives a reboot (preferences)
   DavRfLight lt2; lt2.set_hub(&hub); light::LightState ls2(&lt2); lt2.setup();
   printf("fails=%d\n", fails); return fails; }

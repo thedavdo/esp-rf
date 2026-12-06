@@ -113,6 +113,12 @@ int main() {
   ok = tree_decode(g, c);
   chk("tree frame with a noise pulse inside a gap", ok && c == TREE_POWER);
 
+  V weak = rx_tree(TREE_POWER);
+  weak[1 + 2 * 20] = 470;
+  c = 0;
+  ok = tree_decode(weak, c);
+  chk("tree frame with one weak (470 us) pulse decodes", ok && c == TREE_POWER);
+
   V d = a;
   d.erase(d.begin() + 1, d.begin() + 15);
   d.insert(d.begin() + 1, {500, -6281});

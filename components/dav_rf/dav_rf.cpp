@@ -1,5 +1,7 @@
 #include "dav_rf.h"
 
+#include <cstdio>
+
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 
@@ -14,8 +16,14 @@ static const uint32_t BOOT_QUIET_MS = 15000;
 // Pause between two queued transmissions.
 static const uint32_t TX_GAP_MS = 120;
 static const size_t MAX_QUEUE = 40;
-// Repeats of one button press arrive within this window of each other.
+// Repeats of one fan button press arrive within this window of each other.
+// (A new fan press also has a new counter, so this can be generous.)
 static const uint32_t REPEAT_WINDOW_MS = 700;
+// Tree frames carry no counter, so time alone separates a repeat from a new
+// press. Repeats are 88 ms apart; 300 ms tolerates two lost in a row while
+// still counting a quick second press (a longer window swallowed those, and
+// with a toggle command every swallowed press inverts the switch).
+static const uint32_t TREE_REPEAT_WINDOW_MS = 300;
 
 void DavRfHub::dump_config() {
   ESP_LOGCONFIG(TAG, "DAV RF bridge:");
@@ -40,7 +48,7 @@ void DavRfHub::send_fan(uint8_t cmd, bool safe) {
     this->enqueue_({false, cmd});
 }
 
-void DavRfHub::send_tree(uint8_t cmd) { this->enqueue_({true, cmd}); }
+bool DavRfHub::send_tree(uint8_t cmd) { return this->enqueue_({true, cmd}); }
 
 void DavRfHub::loop() {
   if (this->queue_.empty())
@@ -110,21 +118,33 @@ bool DavRfHub::on_receive(remote_base::RemoteReceiveData data) {
 
   if (tree_decode(raw, cmd)) {
     const uint32_t now = millis();
-    const bool repeat = (cmd == this->tree_last_cmd_) && (now - this->tree_last_ms_ < REPEAT_WINDOW_MS);
+    const uint32_t since = now - this->tree_last_ms_;
+    const bool repeat = (cmd == this->tree_last_cmd_) && (since < TREE_REPEAT_WINDOW_MS);
     this->tree_last_cmd_ = cmd;
     this->tree_last_ms_ = now;
-    if (repeat)
+    if (repeat) {
+      ESP_LOGD(TAG, "Tree repeat ignored: cmd 0x%02X, %u ms after the last frame", cmd, (unsigned) since);
       return true;
+    }
     ESP_LOGI(TAG, "Tree remote: cmd 0x%02X", cmd);
     this->tree_callbacks_.call(cmd);
     return true;
   }
 
   // Diagnostic: describe frame-sized receptions that nothing recognised.
+  // The whole frame is printed (16 values per line) so a failed decode can
+  // be diagnosed from the log alone.
   if (raw.size() >= 40) {
-    ESP_LOGD(TAG, "Unmatched: %u values, starts %d %d %d %d %d %d, ends %d %d", (unsigned) raw.size(), (int) raw[0],
-             (int) raw[1], (int) raw[2], (int) raw[3], (int) raw[4], (int) raw[5], (int) raw[raw.size() - 2],
-             (int) raw[raw.size() - 1]);
+    ESP_LOGD(TAG, "Unmatched: %u values", (unsigned) raw.size());
+    char line[160];
+    size_t used = 0;
+    for (size_t i = 0; i < raw.size(); i++) {
+      used += snprintf(line + used, sizeof(line) - used, " %d", (int) raw[i]);
+      if (i % 16 == 15 || i + 1 == raw.size() || used > sizeof(line) - 16) {
+        ESP_LOGD(TAG, " %s", line);
+        used = 0;
+      }
+    }
   }
   return false;
 }

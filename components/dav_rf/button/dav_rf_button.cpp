@@ -20,6 +20,9 @@ void DavRfButton::press_action() {
     case ButtonCommand::LIGHT_RESYNC:
       this->hub_->resync_light();
       break;
+    case ButtonCommand::TREE_FLIP:
+      this->hub_->flip_tree();
+      break;
   }
 }
 

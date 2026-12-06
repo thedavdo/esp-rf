@@ -13,6 +13,7 @@ enum class ButtonCommand : uint8_t {
   TIMER_3H,
   TIMER_6H,
   LIGHT_RESYNC,  // drive the light to full brightness, a known state
+  TREE_FLIP,     // flip the tree's tracked on/off state without sending
 };
 
 class DavRfButton : public button::Button {

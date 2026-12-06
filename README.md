@@ -34,6 +34,7 @@ build errors on the first compile.
 | Tree | `switch` | On/off only. The remote's power button toggles, so state is tracked, not read |
 | Fan Snooze, Fan Timer 1h / 3h / 6h | `button` | One-shot fan commands |
 | Fan Light Resync | `button` | Drives the light to full brightness, a known state |
+| Tree State Is Wrong | `button` | Flips the Tree switch without transmitting, for when it shows the opposite of the real tree |
 
 ## Building and installing
 

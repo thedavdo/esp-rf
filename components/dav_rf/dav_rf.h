@@ -26,8 +26,9 @@ class DavRfHub : public Component, public remote_base::RemoteReceiverListener {
   /// Queue a fan command. `safe` sends it twice with two counter values, for
   /// commands where a double send is harmless (set speed, light on, ...).
   void send_fan(uint8_t cmd, bool safe);
-  /// Queue a tree command.
-  void send_tree(uint8_t cmd);
+  /// Queue a tree command. Returns false if it was dropped (boot quiet
+  /// period or full queue), so the caller must not assume it went out.
+  bool send_tree(uint8_t cmd);
 
   /// Called once per button press heard from the fan's handheld remote.
   void add_on_fan_command_callback(std::function<void(uint8_t)> &&callback) {
@@ -43,6 +44,14 @@ class DavRfHub : public Component, public remote_base::RemoteReceiverListener {
   void resync_light() {
     if (this->light_resync_)
       this->light_resync_();
+  }
+
+  /// The tree switch registers how to flip its tracked state; the flip
+  /// button calls it when the entity and the real tree disagree.
+  void set_tree_flip_callback(std::function<void()> &&callback) { this->tree_flip_ = std::move(callback); }
+  void flip_tree() {
+    if (this->tree_flip_)
+      this->tree_flip_();
   }
 
   bool on_receive(remote_base::RemoteReceiveData data) override;
@@ -72,6 +81,7 @@ class DavRfHub : public Component, public remote_base::RemoteReceiverListener {
   CallbackManager<void(uint8_t)> fan_callbacks_;
   CallbackManager<void(uint8_t)> tree_callbacks_;
   std::function<void()> light_resync_;
+  std::function<void()> tree_flip_;
 };
 
 }  // namespace dav_rf
