@@ -1,0 +1,7 @@
+secrets.yaml
+.esphome/
+tests/bin/
+.DS_Store
+__pycache__/
+# local copy with the API key and hotspot password inline: never commit
+legacy/last working.yaml
